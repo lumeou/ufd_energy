@@ -164,9 +164,12 @@ class UfdEnergyCoordinator:
 
         # Autoconsumo y coste de mercado libre antes de calcular las facturas, que leen la
         # estadística de mercado libre y deben ver ya las horas recién importadas.
+        selfconsumption_data_updated = False
         if UfdEnergyCoordinator.has_self_consumption:
             try:
-                await UfdEnergyCoordinator.import_selfconsumption_data(hass, start_date, end_date, force_update)
+                selfconsumption_data_updated = await UfdEnergyCoordinator.import_selfconsumption_data(
+                    hass, start_date, end_date, force_update
+                )
             except Exception:
                 _LOGGER.exception("Error importando datos de autoconsumo")
 
@@ -176,28 +179,38 @@ class UfdEnergyCoordinator:
             except Exception:
                 _LOGGER.exception("Error calculando el coste con la tarifa de mercado libre")
 
-        if data_updated:
-            if len(consumptions) > 0:
-                last_stat = await get_instance(hass).async_add_executor_job(get_last_statistics, hass, 1, CONSUMPTION_STATISTIC_ID, True, set())
-                if force_update or last_stat is None or first_consumption_date is None \
-                    or first_consumption_date != datetime.datetime.fromtimestamp(min(list(consumptions.keys()))).date() \
-                    or last_consumption_date != datetime.datetime.fromtimestamp(last_stat[CONSUMPTION_STATISTIC_ID][0]['start'], datetime.UTC).date():
-                    consumption_statistics, cost_statistics = UfdEnergyCoordinator.create_statistics(0, consumptions, prices, 0, 0)
-                else:
-                    start = datetime.datetime.fromtimestamp(last_stat[CONSUMPTION_STATISTIC_ID][0]['start'], datetime.UTC)
-                    stats = await get_instance(hass).async_add_executor_job(statistics_during_period, hass, start, None, {CONSUMPTION_STATISTIC_ID, COST_STATISTIC_ID}, 'hour', None, {'sum'})
-                    total_energy_consumption = stats[CONSUMPTION_STATISTIC_ID][0]["sum"]
-                    total_energy_cost = stats[COST_STATISTIC_ID][0]["sum"]
-                    last_statistic_timestamp = stats[COST_STATISTIC_ID][0]["start"]
-                    _LOGGER.info(f"last_stat={last_stat}, stats={stats}")
-                    consumption_statistics, cost_statistics = UfdEnergyCoordinator.create_statistics(last_statistic_timestamp, consumptions, prices, total_energy_consumption, total_energy_cost)
+        if data_updated and len(consumptions) > 0:
+            last_stat = await get_instance(hass).async_add_executor_job(get_last_statistics, hass, 1, CONSUMPTION_STATISTIC_ID, True, set())
+            if force_update or last_stat is None or first_consumption_date is None \
+                or first_consumption_date != datetime.datetime.fromtimestamp(min(list(consumptions.keys()))).date() \
+                or last_consumption_date != datetime.datetime.fromtimestamp(last_stat[CONSUMPTION_STATISTIC_ID][0]['start'], datetime.UTC).date():
+                consumption_statistics, cost_statistics = UfdEnergyCoordinator.create_statistics(0, consumptions, prices, 0, 0)
+            else:
+                start = datetime.datetime.fromtimestamp(last_stat[CONSUMPTION_STATISTIC_ID][0]['start'], datetime.UTC)
+                stats = await get_instance(hass).async_add_executor_job(statistics_during_period, hass, start, None, {CONSUMPTION_STATISTIC_ID, COST_STATISTIC_ID}, 'hour', None, {'sum'})
+                total_energy_consumption = stats[CONSUMPTION_STATISTIC_ID][0]["sum"]
+                total_energy_cost = stats[COST_STATISTIC_ID][0]["sum"]
+                last_statistic_timestamp = stats[COST_STATISTIC_ID][0]["start"]
+                _LOGGER.info(f"last_stat={last_stat}, stats={stats}")
+                consumption_statistics, cost_statistics = UfdEnergyCoordinator.create_statistics(last_statistic_timestamp, consumptions, prices, total_energy_consumption, total_energy_cost)
 
-                _LOGGER.info(f"len(consumption_statistics)={len(consumption_statistics)}, len(cost_statistics)={len(cost_statistics)}")
-                get_instance(hass).async_add_executor_job(async_add_external_statistics, hass, UfdEnergyCoordinator.consumption_metadata, consumption_statistics)
-                get_instance(hass).async_add_executor_job(async_add_external_statistics, hass, UfdEnergyCoordinator.cost_metadata, cost_statistics)
+            _LOGGER.info(f"len(consumption_statistics)={len(consumption_statistics)}, len(cost_statistics)={len(cost_statistics)}")
+            get_instance(hass).async_add_executor_job(async_add_external_statistics, hass, UfdEnergyCoordinator.consumption_metadata, consumption_statistics)
+            get_instance(hass).async_add_executor_job(async_add_external_statistics, hass, UfdEnergyCoordinator.cost_metadata, cost_statistics)
+
+        if data_updated or selfconsumption_data_updated:
+            if len(consumptions) > 0:
                 await UfdEnergyCoordinator.calculate_bills(hass, billing_periods, consumptions, prices, force_update)
-        elif not hass.states.get(CURRENT_BILL_STATE) and len(consumptions) > 0:
-            await UfdEnergyCoordinator.calculate_bills(hass, billing_periods, consumptions, prices, force_update)
+        elif len(consumptions) > 0:
+            current_bill_state = hass.states.get(CURRENT_BILL_STATE)
+            if (
+                current_bill_state is None
+                or current_bill_state.state in ('', 'unknown', 'unavailable')
+                or current_bill_state.attributes.get('projection_is_stale', False)
+            ):
+                await UfdEnergyCoordinator.calculate_bills(
+                    hass, billing_periods, consumptions, prices, force_update
+                )
 
         _LOGGER.debug(f"END - import_energy_data")
 
@@ -525,7 +538,8 @@ class UfdEnergyCoordinator:
         elif end_date > last_selfconsumption_date:
             await UfdEnergyCoordinator.get_data(UFD.selfConsumptions, last_selfconsumption_date + datetime.timedelta(days=1), end_date, selfconsumptions, 14)
 
-        if force_update or len(selfconsumptions) > selfconsumptions_len:
+        selfconsumption_data_updated = force_update or len(selfconsumptions) > selfconsumptions_len
+        if selfconsumption_data_updated:
             await UfdEnergyCoordinator.save_selfconsumption_data(hass, SELFCONSUMPTION_FILE, selfconsumptions)
 
         if len(selfconsumptions) > 0:
@@ -551,6 +565,7 @@ class UfdEnergyCoordinator:
 
 
         _LOGGER.debug(f"END - import_selfconsumption_data")
+        return selfconsumption_data_updated
 
     async def load_selfconsumption_data(hass, file_path):
         _LOGGER.debug(f"START - load_selfconsumption_data(file_path={file_path})")
@@ -690,6 +705,31 @@ class UfdEnergyCoordinator:
         )
         return cost, covered_from, covered_through, is_complete
 
+    @staticmethod
+    def last_complete_grid_day(start_date, end_date, consumptions, selfconsumptions):
+        """Return the last consecutive local day with consumption and EHCR data."""
+        day = start_date
+        last_complete_day = None
+
+        while day <= end_date:
+            day_start = int(time.mktime(day.timetuple()))
+            next_day = day + datetime.timedelta(days=1)
+            next_day_start = int(time.mktime(next_day.timetuple()))
+            expected_timestamps = range(day_start, next_day_start, 3600)
+
+            if any(
+                timestamp not in consumptions
+                or timestamp not in selfconsumptions
+                or selfconsumptions[timestamp].get('grid') is None
+                for timestamp in expected_timestamps
+            ):
+                break
+
+            last_complete_day = day
+            day = next_day
+
+        return last_complete_day
+
     async def calculate_bills(hass, billing_periods, consumptions, prices, force_update=False):
         _LOGGER.debug(f"START - calculate_bills(len(billing_periods)={len(billing_periods)}, len(consumptions)={len(consumptions)}, len(prices)={len(prices)}, force_update={force_update})")
 
@@ -709,7 +749,26 @@ class UfdEnergyCoordinator:
             if (last_consumption_date - billing_periods[-1]['end_date']).days >= 2:
                 current_billing_period = {'start_date': billing_periods[-1]['end_date'] + datetime.timedelta(days=1), 'end_date':last_consumption_date}
                 current_billing_period['power_high'], current_billing_period['power_low'] = await UFD.supplyPointPowers(UfdEnergyCoordinator.cups)
-                current_billing_period = await UfdEnergyCoordinator.get_bill(hass, current_billing_period, consumptions)
+                current_billing_period = await UfdEnergyCoordinator.get_bill(
+                    hass, current_billing_period, consumptions, allow_partial=True
+                )
+
+                current_bill_calculated = (
+                    'total_cost' in current_billing_period
+                    and current_billing_period['total_cost'] != '-'
+                )
+                if not current_bill_calculated:
+                    previous_current_bill = hass.states.get(CURRENT_BILL_STATE)
+                    if previous_current_bill and previous_current_bill.state not in ('', 'unknown', 'unavailable'):
+                        _LOGGER.warning(
+                            "No se pudo actualizar current_bill; se conserva la última proyección publicada"
+                        )
+                        attributes = dict(previous_current_bill.attributes)
+                        attributes['projection_is_stale'] = True
+                        hass.states.async_set(
+                            CURRENT_BILL_STATE, previous_current_bill.state, attributes
+                        )
+                        return
 
             current_bill_value = ''
             bills_description = ''
@@ -825,10 +884,15 @@ class UfdEnergyCoordinator:
                 bills_description += "\n\n_* Mercado libre: periodo cubierto solo en parte; importe, cent/kWh y €/día no representan el total del periodo._"
 
             _LOGGER.debug(f"current_bill_value={current_bill_value}, bills_description={bills_description}")
-            hass.states.async_set(CURRENT_BILL_STATE, current_bill_value, {'detail': bills_description})
+            attributes = {'detail': bills_description}
+            if current_billing_period and 'total_cost' in current_billing_period and current_billing_period['total_cost'] != '-':
+                attributes['coverage_end_date'] = current_billing_period['end_date'].isoformat()
+                attributes['projection_is_partial'] = current_billing_period['end_date'] < last_consumption_date
+                attributes['projection_is_stale'] = False
+            hass.states.async_set(CURRENT_BILL_STATE, current_bill_value, attributes)
         _LOGGER.debug(f"END - calculate_bills")
 
-    async def get_bill(hass, billing_period, consumptions):
+    async def get_bill(hass, billing_period, consumptions, allow_partial=False):
         _LOGGER.debug(f"START - get_bill(billing_period={billing_period}, len(consumptions)={len(consumptions)})")
         start_timestamp = int(time.mktime(billing_period['start_date'].timetuple()))
         end_timestamp = int(time.mktime((billing_period['end_date'] + datetime.timedelta(days=1)).timetuple())) - 3600
@@ -842,23 +906,58 @@ class UfdEnergyCoordinator:
                 selfconsumptions = await UfdEnergyCoordinator.load_selfconsumption_data(
                     hass, SELFCONSUMPTION_FILE
                 )
-                missing_grid_timestamps = [
-                    timestamp for timestamp in bill_consumptions
-                    if timestamp not in selfconsumptions
-                    or selfconsumptions[timestamp].get('grid') is None
-                ]
-                if missing_grid_timestamps:
-                    first_missing = datetime.datetime.fromtimestamp(
-                        missing_grid_timestamps[0], datetime.UTC
+                if allow_partial:
+                    coverage_end_date = UfdEnergyCoordinator.last_complete_grid_day(
+                        billing_period['start_date'],
+                        billing_period['end_date'],
+                        bill_consumptions,
+                        selfconsumptions,
                     )
-                    _LOGGER.error(
-                        "get_bill: no se calcula la simulación CNMC de %s a %s: faltan datos "
-                        "horarios EHCR/grid en %s intervalos (primero: %s). "
-                        "Se conserva el cálculo anterior si lo había.",
-                        billing_period['start_date'], billing_period['end_date'],
-                        len(missing_grid_timestamps), first_missing.isoformat(),
+                    if coverage_end_date is None:
+                        _LOGGER.warning(
+                            "get_bill: no hay ningún día completo con EHCR/grid para la "
+                            "simulación CNMC de %s a %s",
+                            billing_period['start_date'], billing_period['end_date'],
+                        )
+                        return billing_period
+
+                    requested_end_date = billing_period['end_date']
+                    billing_period = dict(billing_period)
+                    billing_period['end_date'] = coverage_end_date
+                    covered_end_timestamp = int(
+                        time.mktime(
+                            (coverage_end_date + datetime.timedelta(days=1)).timetuple()
+                        )
+                    ) - 3600
+                    bill_consumptions = {
+                        timestamp: consumption
+                        for timestamp, consumption in bill_consumptions.items()
+                        if timestamp <= covered_end_timestamp
+                    }
+                    if coverage_end_date < requested_end_date:
+                        _LOGGER.warning(
+                            "get_bill: se simula CNMC de %s a %s con cobertura EHCR/grid "
+                            "completa solo hasta %s",
+                            billing_period['start_date'], requested_end_date, coverage_end_date,
+                        )
+                else:
+                    missing_grid_timestamps = sorted(
+                        timestamp for timestamp in bill_consumptions
+                        if timestamp not in selfconsumptions
+                        or selfconsumptions[timestamp].get('grid') is None
                     )
-                    return billing_period
+                    if missing_grid_timestamps:
+                        first_missing = datetime.datetime.fromtimestamp(
+                            missing_grid_timestamps[0], datetime.UTC
+                        )
+                        _LOGGER.error(
+                            "get_bill: no se calcula la simulación CNMC de %s a %s: faltan datos "
+                            "horarios EHCR/grid en %s intervalos (primero: %s). "
+                            "Se conserva el cálculo anterior si lo había.",
+                            billing_period['start_date'], billing_period['end_date'],
+                            len(missing_grid_timestamps), first_missing.isoformat(),
+                        )
+                        return billing_period
                 cnmc_consumptions = {
                     timestamp: selfconsumptions[timestamp]['grid']
                     for timestamp in bill_consumptions

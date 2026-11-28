@@ -21,7 +21,7 @@ En el caso de tener datos de instalaciones previas (o si vienes de la antigua `p
 
 Si tienes una instalación solar de autoconsumo, marca la opción "Tengo instalación de autoconsumo solar" al configurar el CUPS. Esto descargará además el excedente horario vertido a la red, guardado en `selfconsumption_data.csv`.
 
-Para las simulaciones de factura de CNMC, cuando el autoconsumo está activado se envía la energía importada de red (`grid`/EHCR), no el consumo bruto de `energy_data.csv`. Si faltan lecturas horarias de EHCR para el periodo, se omite la nueva simulación y se registra el problema en el log; no se mezcla con la serie bruta.
+Para las simulaciones de factura de CNMC, cuando el autoconsumo está activado se envía la energía importada de red (`grid`/EHCR), no el consumo bruto de `energy_data.csv`. Si faltan lecturas horarias de EHCR al final del periodo, la proyección se calcula hasta el último día local completo con datos y se amplía cuando llegan las lecturas pendientes. Si todavía no hay ningún día completo, se conserva la última proyección válida si existe. No se sustituyen lecturas ausentes por cero ni se mezclan con la serie bruta.
 
 ### Coste con tarifa de mercado libre (opcional)
 
@@ -50,7 +50,7 @@ Tardará unos cuantos minutos en obtener todos los datos disponibles (alrededor 
     * ufd_energy:export (UFD: Excedente vertido a red): solo si tienes autoconsumo activado
     * ufd_energy:market_cost (UFD: Coste (mercado libre)): solo si has configurado una tarifa de mercado libre
 * Estados
-    * ufd_energy.current_bill: Coste de la factura en curso. En el atributo "detail" se almacena un texto formateado con markdown con los datos de las últimas facturas para mostrar con Markdown Card.
+    * ufd_energy.current_bill: Coste de la factura en curso. En el atributo "detail" se almacena un texto formateado con markdown con los datos de las últimas facturas para mostrar con Markdown Card. `coverage_end_date` indica hasta qué día llega la proyección; `projection_is_partial` y `projection_is_stale` indican si faltan datos del periodo o si no se pudo actualizar la última proyección.
 
 Tras la descarga inicial se realiza una actualización diaria a las 7:05 para descargar los nuevos datos. Los datos de consumo en UFD suelen tener un par de días de retraso.
 
